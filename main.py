@@ -11,6 +11,7 @@
 """
 
 import argparse
+import ctypes
 import json
 import os
 import queue
@@ -166,6 +167,12 @@ def run_wav(path, cfg):
 
 
 def main():
+    # 单实例互斥：多开会让多条流式识别互踢、多块声卡抢采，症状就是"什么都不出"
+    mutex = ctypes.windll.kernel32.CreateMutexW(None, True, 'Global\\YiShengLiveSubtitles')
+    if not mutex or ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        print('[fatal] 译声已经在运行，不允许再开一个。'
+              '先按 Alt+Q（或托盘图标右键）退出旧实例再启动。', flush=True)
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument('--devices', action='store_true')
     ap.add_argument('--wav', type=str, default='')
