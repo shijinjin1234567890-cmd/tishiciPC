@@ -147,15 +147,24 @@ class OnlineTranslator(object):
             obj = json.loads(json_text)
         except Exception:
             return None
+        if not isinstance(obj, dict):
+            return None
         err = obj.get('error_code')
         if err is not None:
             # 把百度的真实错误码打出来：余额不足(54004)、欠费(54003)、QPS(54008) 都是静默变差的元凶
             print('[mt] 百度返回错误 error_code=%s err_msg=%s'
                   % (err, obj.get('error_msg')), flush=True)
             return None
-        results = obj.get('trans_result') or []
-        if not results:
+        results = obj.get('trans_result')
+        if not isinstance(results, list) or not results:
             return None
-        parts = [r.get('dst', '') for r in results if r.get('dst')]
+        parts = []
+        for row in results:
+            if not isinstance(row, dict):
+                return None
+            dst = row.get('dst')
+            if not isinstance(dst, str) or not dst.strip():
+                return None
+            parts.append(dst)
         text = '\n'.join(parts).strip()
         return text or None
