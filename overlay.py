@@ -60,14 +60,18 @@ HK_QUIT, HK_EN, HK_HIDE, HK_MENU = range(1, 5)
 # 菜单命令 id
 M_EN, M_HIDE, M_BIGGER, M_SMALLER, M_UP, M_DOWN, M_RESET, M_QUIT = range(101, 109)
 
-BG = 0x00000000         # 纯黑 = 透明键色：背景整块键掉，视频直接透出，不再挡画面
-WHITE = 0x00FFFFFF
-GRAY = 0x00C4B2A0       # #A0B2C4，英文原文（柔和蓝灰，不刺眼）——禁止用纯黑，否则会被键掉
-DIM = 0x0085756A        # #6A7585，上一句（更淡）——同上，任何绘制色都不能是纯黑
-STATUS_FG = 0x00998C7A  # #7A8C99，右下角操作提示
-ACCENT = 0x00C8B446     # #46B4C8，品牌青（音量条）
-LEVEL_TRACK = 0x002E2620  # #20262E，音量条底槽
-LEVEL_FILL = ACCENT       # 音量条填充 = 品牌青
+M_BACKDROP = 109
+KEY = win32api.RGB(0, 0, 0)
+PANEL = win32api.RGB(24, 31, 38)
+WHITE = win32api.RGB(249, 247, 239)
+GRAY = win32api.RGB(199, 209, 215)
+DIM = GRAY
+STATUS_FG = win32api.RGB(173, 190, 196)
+ACCENT = win32api.RGB(111, 222, 192)
+LEVEL_TRACK = win32api.RGB(69, 83, 89)
+LEVEL_FILL = ACCENT
+PAD = 24
+FOOTER = 36
 
 # 全局热键：统一用 Alt + 一个字母，好记；忘了就按 Alt+M 看菜单
 HOTKEYS = [
@@ -82,7 +86,7 @@ TRAY_TIP = '译声 · 实时中英字幕\nAlt+M 打开菜单，Alt+Q 退出'
 
 def hotkey_hint():
     """一行能塞进字幕条右下角的提示。"""
-    return 'Alt+M 菜单 · Alt+H 隐藏 · Alt+Q 退出'
+    return 'Alt+M  菜单'
 
 BASE_FLAGS = win32con.DT_CENTER | win32con.DT_WORDBREAK | win32con.DT_NOPREFIX
 
@@ -90,6 +94,7 @@ BASE_FLAGS = win32con.DT_CENTER | win32con.DT_WORDBREAK | win32con.DT_NOPREFIX
 class Overlay(object):
     def __init__(self, cfg=None):
         cfg = cfg or {}
+        self.backdrop = cfg.get('subtitle_backdrop', True)
         self.show_en = cfg.get('show_en', True)
         self.zh_size = int(cfg.get('zh_size', 30))
         self.en_size = int(cfg.get('en_size', 15))
@@ -197,18 +202,19 @@ class Overlay(object):
             return
         l, _t, r, _b = win32gui.GetWindowRect(self.hwnd)
         w = r - l
-        avail_w = w - 2 * 26
+        avail_w = max(1, w - 2 * PAD)
         self._h_prev = (self._measure(self._prev, self.prev_size, False, avail_w) + 4
                         if self._prev else 0)
         self._h_zh = self._measure(self._zh, self.zh_size, True, avail_w)
         self._h_en = (self._measure(self._en, self.en_size, False, avail_w) + 4
                       if (self.show_en and self._en) else 0)
-        status_h = 21
-        total = 10 + self._h_prev + self._h_zh + self._h_en + 6 + status_h + 4
-        total = max(total, self.min_height)
+        content = self._h_prev + self._h_zh + self._h_en
+        total = max(self.min_height, content + FOOTER + 24) if content else FOOTER + 4
         screen_h = win32api.GetSystemMetrics(1)
         total = min(total, int(screen_h * 0.45))
         y = self._bottom - total
+        if (_t, _b) == (y, y + total):
+            return
         win32gui.SetWindowPos(self.hwnd, win32con.HWND_TOPMOST, l, y, w, total,
                               win32con.SWP_NOACTIVATE)
         _apply_round_corner(self.hwnd, w, total)
@@ -251,35 +257,45 @@ class Overlay(object):
         hdc, ps = win32gui.BeginPaint(self.hwnd)
         try:
             dc = win32ui.CreateDCFromHandle(hdc)
-            l, t, r, b = win32gui.GetClientRect(self.hwnd)
-            w, h = r - l, b - t
-            # 背景刷纯黑：整窗被颜色键透掉，画面从字幕底下透出来
-            dc.FillSolidRect((0, 0, w, h), BG)
-
-            pad = 26
-            left, right = pad, w - pad
-            y = 10
-            if self._h_prev:
-                self._draw(dc, hdc, self._prev, (left, y, right, y + self._h_prev),
-                           self.prev_size, DIM)
-                y += self._h_prev
-            if self._h_zh:
-                self._draw(dc, hdc, self._zh, (left, y, right, y + self._h_zh),
-                           self.zh_size, WHITE, bold=True)
-                y += self._h_zh
-            if self._h_en:
-                self._draw(dc, hdc, self._en, (left, y, right, y + self._h_en),
-                           self.en_size, GRAY)
-            line = self._status
-            if self.status_hint:
-                line = (line + '   ·   ' + self.status_hint) if line else self.status_hint
-            self._draw(dc, hdc, line, (left, h - 22, right, h - 4),
-                       self.status_size, STATUS_FG,
-                       flags=win32con.DT_RIGHT | win32con.DT_SINGLELINE | win32con.DT_NOPREFIX)
-            self._draw_level(dc, (left, h - 16, left + 84, h - 8))
+            _, _, w, h = win32gui.GetClientRect(self.hwnd)
+            self._paint_content(dc, hdc, w, h)
             del dc
         finally:
             win32gui.EndPaint(self.hwnd, ps)
+
+    def _paint_content(self, dc, hdc, w, h):
+        dc.FillSolidRect((0, 0, w, h), PANEL if self.backdrop else KEY)
+        right = w - PAD
+        footer_y = max(0, h - FOOTER)
+        content = self._h_prev + self._h_zh + self._h_en
+        y = max(6, (footer_y - content) // 2)
+        for text, height, size, color, bold in (
+                (self._prev, self._h_prev, self.prev_size, DIM, False),
+                (self._zh, self._h_zh, self.zh_size, WHITE, True),
+                (self._en, self._h_en, self.en_size, GRAY, False)):
+            if height and y < footer_y:
+                self._draw(dc, hdc, text, (PAD, y, right, min(y + height, footer_y)),
+                           size, color, bold)
+                y += height
+        if content and self.backdrop:
+            dc.FillSolidRect((PAD, footer_y, right, footer_y + 1), LEVEL_TRACK)
+        mid = footer_y + FOOTER // 2
+        self._draw_level(dc, (PAD, mid - 2, PAD + 36, mid + 2))
+        flags = (win32con.DT_SINGLELINE | win32con.DT_VCENTER
+                 | win32con.DT_END_ELLIPSIS | win32con.DT_NOPREFIX)
+        hint_width = min(180, w // 3) if self.status_hint and w >= 400 else 0
+        status_right = right - hint_width
+        self._draw(dc, hdc, self._status, (PAD + 48, footer_y, status_right, h),
+                   self.status_size, STATUS_FG, flags=flags)
+        if hint_width:
+            self._draw(dc, hdc, self.status_hint, (status_right, footer_y, right, h),
+                       self.status_size, GRAY, flags=flags | win32con.DT_RIGHT)
+
+    def _apply_backdrop(self):
+        if self.backdrop:
+            win32gui.SetLayeredWindowAttributes(self.hwnd, 0, 235, win32con.LWA_ALPHA)
+        else:
+            win32gui.SetLayeredWindowAttributes(self.hwnd, KEY, 0, win32con.LWA_COLORKEY)
 
     # ------------------- 动作（热键和菜单共用） -------------------
     def _act_quit(self):
@@ -390,6 +406,8 @@ class Overlay(object):
         visible = win32gui.IsWindowVisible(self.hwnd)
         win32gui.AppendMenu(menu, win32con.MF_STRING | check, M_EN,
                             '显示英文原文\tAlt+E')
+        win32gui.AppendMenu(menu, win32con.MF_STRING | (win32con.MF_CHECKED if self.backdrop else 0),
+                            M_BACKDROP, '深色字幕底板')
         win32gui.AppendMenu(menu, win32con.MF_STRING, M_HIDE,
                             ('隐藏字幕条' if visible else '显示字幕条') + '\tAlt+H')
         win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, '')
@@ -436,6 +454,10 @@ class Overlay(object):
     def _on_menu(self, cmd):
         if cmd == M_EN:
             self._act_toggle_en()
+        elif cmd == M_BACKDROP:
+            self.backdrop = not self.backdrop
+            self._apply_backdrop()
+            win32gui.InvalidateRect(self.hwnd, None, False)
         elif cmd == M_HIDE:
             self._act_toggle_hide()
         elif cmd == M_BIGGER:
@@ -512,9 +534,7 @@ class Overlay(object):
         self.hwnd = win32gui.CreateWindowEx(
             ex, cls, '译声 · 实时字幕', win32con.WS_POPUP,
             x, y, w, self.min_height, 0, 0, hinst, None)
-        # 颜色键透明：纯黑像素整块透掉（背景/透明边），只有文字和音量条可见，
-        # 字幕不再遮挡视频；鼠标穿透，点播放器不受影响
-        win32gui.SetLayeredWindowAttributes(self.hwnd, BG, 0, win32con.LWA_COLORKEY)
+        self._apply_backdrop()
         _apply_round_corner(self.hwnd, w, self.min_height)
         win32gui.ShowWindow(self.hwnd, win32con.SW_SHOW)
         win32gui.UpdateWindow(self.hwnd)
