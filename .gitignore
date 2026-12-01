@@ -1,0 +1,26 @@
+# --- 密钥与本地配置：绝不入库 ---
+config.json
+
+# --- Python / 虚拟环境 ---
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# --- 本地模型权重（体积大，各自本地下载） ---
+models/
+
+# --- 运行产物与日志 ---
+logs/
+*.log
+
+# --- 测试音频与临时文件 ---
+sample.wav
+*.tmp
+*.bak
+shot.py
+crop.py
+
+# --- 系统垃圾 ---
+Thumbs.db
+.DS_Store

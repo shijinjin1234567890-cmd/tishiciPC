@@ -1,0 +1,19 @@
+{
+  "model_size": "tiny",
+  "cpu_threads": 12,
+  "mt_beams": 2,
+  "mt_threads": 4,
+  "zh_size": 30,
+  "show_en": true,
+  "text_width": 66,
+  "bottom_margin": 56,
+  "baidu": {
+    "appid": "你的百度翻译 appid",
+    "secret": "你的百度翻译 secret",
+    "plan": "advanced"
+  },
+  "asr_online": {
+    "api_key": "你的千帆 API Key",
+    "secret_key": "你的千帆 Secret Key"
+  }
+}
