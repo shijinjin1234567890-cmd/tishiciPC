@@ -19,6 +19,7 @@ class Translator(object):
         self.num_beams = num_beams
         self.cpu_threads = max(1, int(cpu_threads or 4))
         self.online = online          # OnlineTranslator 实例（可选），在线优先
+        self._last_online = None
         self._tok = None
         self._mdl = None
 
@@ -39,23 +40,31 @@ class Translator(object):
         return self.online is not None and self.online.configured()
 
     # ------------------------------------------------------------------
-    def translate(self, text):
+    def translate(self, text, preview=False):
         if not text:
             return ''
         # 在线优先：命中限速/熔断/失败会返回 None，自动落到本地 Marian
-        if self.online is not None and self.online.configured():
+        if self._last_online is not None and self._last_online[0] == text:
+            return self._last_online[1]
+        # 标准版每秒一次请求，留给完整定稿；中间稿用本地贪心解码。
+        if preview and getattr(self.online, 'plan', None) == 'standard':
+            return self._translate_local(text, num_beams=1)
+        if self.online_enabled():
             zh = self.online.translate(text)
             if zh is not None:
-                return self._clean(zh)
+                cleaned = self._clean(zh)
+                if cleaned:
+                    self._last_online = (text, cleaned)
+                    return cleaned
             # 在线失败走兜底前打个点：线上不可用期间中文质量会明显变差，
             # 这个日志就是分辨「百度出问题」还是「本地模型差」的关键证据
             now = time.time()
             if now - getattr(self, '_last_fallback_log', 0.0) > 5.0:
                 self._last_fallback_log = now
                 print('[mt] 在线翻译不可用，本次走本地 Marian 兜底', flush=True)
-        return self._translate_local(text)
+        return self._translate_local(text, num_beams=1 if preview else self.num_beams)
 
-    def _translate_local(self, text):
+    def _translate_local(self, text, num_beams=None):
         if self._mdl is None or not text:
             return ''
         try:
@@ -64,7 +73,7 @@ class Translator(object):
             out = self._mdl.generate(
                 **batch,
                 max_length=256,
-                num_beams=self.num_beams,
+                num_beams=self.num_beams if num_beams is None else num_beams,
                 no_repeat_ngram_size=3,
             )
             zh = self._tok.batch_decode(out, skip_special_tokens=True)[0]

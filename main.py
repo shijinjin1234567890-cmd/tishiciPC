@@ -193,25 +193,31 @@ def main():
     from vad import Segmenter
 
     utterance_q = queue.Queue(maxsize=8)
-    translate_q = queue.Queue(maxsize=16)
+    # 字幕窗只展示当前句。识别回调覆盖尚未开工的旧任务，同时唤醒翻译线程。
+    translation_ready = threading.Condition()
+    pending = None
+    revision = 0
+    previous_en = ''
+    sentence_open = False
 
-    # MID 增量翻译的「单槽位」：只保留最新一版中间态，新的覆盖旧的，
-    # 绝不排队堆积。set() 覆盖，get() 取走并清空（返回 (seq, en, t) 或 (None,None,None)）。
-    mid_slot = {'seq': None, 'en': '', 't': 0.0}
-    mid_lock = threading.Lock()
-
-    def mid_set(seq, en, t):
-        with mid_lock:
-            mid_slot['seq'] = seq
-            mid_slot['en'] = en
-            mid_slot['t'] = t
-
-    def mid_get():
-        with mid_lock:
-            seq, en, t = mid_slot['seq'], mid_slot['en'], mid_slot['t']
-            mid_slot['seq'] = None
-            mid_slot['en'] = ''
-            return seq, en, t
+    def show_english(en, final):
+        nonlocal pending, revision, previous_en, sentence_open
+        with translation_ready:
+            if not final and sentence_open and en == previous_en:
+                return
+            revision += 1
+            pending = None
+            if sentence_open:
+                ui.set_en(en)
+            else:
+                ui.push('', en)
+            previous_en = en
+            sentence_open = not final
+            if state['mt'] is None or args.no_translate:
+                return
+            if final or (len(en) >= 6 and len(en.split()) >= 2):
+                pending = (revision, en, final, time.monotonic())
+                translation_ready.notify()
 
     ui = ConsoleSink()
     if not args.console:
@@ -221,7 +227,7 @@ def main():
     segmenter = Segmenter()
     state = {'ready': False, 'asr': None, 'mt': None, 'fail': '',
              'seg': segmenter, 'device': '', 'cap': None, 'busy': False,
-             'last_seq': 0, 'stream': None, 'streaming': False}
+             'stream': None, 'streaming': False}
 
     # 是否走云端流式识别：config.json 里 asr_online.api_key 非空即启用
     asr_cfg = cfg.get('asr_online') or {}
@@ -234,55 +240,25 @@ def main():
         return ('聆听中 · ' + _short(dev)) if dev else '聆听中'
 
     def translator_worker():
-        """独立翻译线程：增量优先（先上屏、后修正）。
-
-        核心原则（实时字幕场景）：用户更在意「中文跟着说话走」，而不是「每句
-        都翻得精准」。所以——
-        - MID 增量翻译优先：一有新的中间态就立刻翻、立刻上屏，绝不排队等定稿；
-        - FIN 定稿只做「修正/覆盖」：空闲时才处理定稿队列，翻译完原地覆盖当前句。
-
-        用 last_seq 递增序号做乱序保护：序号小的旧结果直接丢弃，不覆盖新结果。
-        """
-        while not state['ready']:
-            time.sleep(0.15)
+        nonlocal pending
         while True:
-            # 优先看有没有新的增量中间态（有就立刻翻、立刻上屏）
-            seq, en, t_mid = mid_get()
-            if seq is not None and state['mt'] is not None:
-                try:
-                    zh = state['mt'].translate(en)
-                except Exception as exc:  # noqa: BLE001
-                    zh = ''
-                    ui.log('[mt] 失败: %s' % exc)
-                # 翻译期间可能又来了更新的增量/定稿，只有仍是最新才上屏
-                if seq >= state['last_seq']:
-                    state['last_seq'] = seq
-                    ui.set_zh(zh or '（翻译失败）')
-                    if debug_audio:
-                        ui.log('[timing] 翻译[增量] %.2fs | %s'
-                               % (time.time() - t_mid, zh[:40]))
-                continue
-            # 没有新中间态：处理 FIN 定稿队列（修正/覆盖）
+            with translation_ready:
+                translation_ready.wait_for(lambda: pending is not None)
+                seq, en, final, started = pending
+                pending = None
             try:
-                item = translate_q.get(timeout=0.05)
-            except Exception:  # noqa: BLE001
-                continue
-            if item is None:
-                return
-            seq, en, t_final, is_final = item
-            if state['mt'] is None:
-                continue
-            try:
-                zh = state['mt'].translate(en)
-            except Exception as exc:  # noqa: BLE001
-                zh = ''
+                zh = state['mt'].translate(en, preview=not final)
+            except Exception as exc:
                 ui.log('[mt] 失败: %s' % exc)
-            if seq >= state['last_seq']:
-                state['last_seq'] = seq
-                ui.set_zh(zh or '（翻译失败）')
-                if debug_audio:
-                    ui.log('[timing] 翻译[定稿] %.2fs | %s'
-                           % (time.time() - t_final, zh[:40]))
+                zh = ''
+            with translation_ready:
+                if seq != revision:
+                    continue
+                if zh or final:
+                    ui.set_zh(zh or '（翻译失败）')
+            if debug_audio:
+                ui.log('[timing] 翻译[%s] %.2fs | %s'
+                       % ('定稿' if final else '增量', time.monotonic() - started, zh[:40]))
 
     def worker():
         # 流式模式下本地 worker 不工作（识别走云端），直接退出
@@ -339,14 +315,8 @@ def main():
                 ui.set_status(idle_status())
                 continue
             # 英文立刻上屏（中文位置留空，等翻译线程补）；绝不在这里等翻译。
-            ui.push('', en)
-            if state['mt'] is not None:
-                state['last_seq'] += 1
-                try:
-                    translate_q.put((state['last_seq'], en, time.time(), True))
-                except Exception:  # noqa: BLE001
-                    pass
-            elif not args.no_translate:
+            show_english(en, final=True)
+            if state['mt'] is None and not args.no_translate:
                 ui.set_zh('（翻译不可用）')
             if debug_audio:
                 ui.log('[timing] asr=%.2fs | %s'
@@ -433,51 +403,15 @@ def main():
 
             ui.set_status('连接云端识别…')
 
-            # --- 增量翻译 ---
-            # 百度 MID_TEXT 平均约 1.7s 才更新一次（服务端节奏），频率天然稀疏，
-            # 所以不需要再加去抖/节流：每次 MID 更新且文本变长，就翻一次。
-            # 这样说话过程中（约 1.7s 后）中文就开始出现，句尾再靠 FIN 精翻定稿。
-            mid_state = {'translated_text': ''}
-
-            def maybe_translate_mid(text):
-                text = (text or '').strip()
-                if not text or state['mt'] is None or args.no_translate:
-                    return
-                if text == mid_state['translated_text']:
-                    return
-                # 碎片门槛：太短的中间态（<2 个单词 或 <6 个字符）不单独翻译，
-                # 避免 "ah." "I mean." "Yeah." 这种单词级碎片刷屏、浪费调用。
-                # 等它长成完整片段再翻；定稿（FIN）不受此限，照样兜底不漏内容。
-                if len(text) < 6 or len(text.split()) < 2:
-                    return
-                mid_state['translated_text'] = text
-                state['last_seq'] += 1
-                ui.push('', text)
-                # 写入单槽位：新的一版覆盖旧的，翻译线程只翻最新一版，绝不排队
-                mid_set(state['last_seq'], text, time.time())
-                if debug_audio:
-                    ui.log('[timing] MID 增量翻译触发 | %s' % text[:50])
-
             def on_mid(text):
+                text = (text or '').strip()
                 if text:
-                    ui.set_en(text)
-                maybe_translate_mid(text)
+                    show_english(text, final=False)
 
             def on_final(text):
                 text = (text or '').strip()
-                if not text:
-                    return
-                t_final = time.time()
-                ui.push('', text)
-                mid_state['translated_text'] = ''
-                if debug_audio:
-                    ui.log('[timing] FIN_TEXT 定稿 %s' % text[:60])
-                if state['mt'] is not None and not args.no_translate:
-                    state['last_seq'] += 1
-                    try:
-                        translate_q.put((state['last_seq'], text, t_final, True))
-                    except Exception:  # noqa: BLE001
-                        pass
+                if text:
+                    show_english(text, final=True)
 
             def on_err(msg):
                 ui.log('[asr] %s' % msg)
@@ -515,7 +449,8 @@ def main():
                 state['mt'] = Translator(mt_ref, num_beams=int(cfg.get('mt_beams', 2)),
                                          cpu_threads=int(cfg.get('mt_threads', 4)),
                                          online=online).load()
-                state['mt'].translate('Hello.')
+                if online is None:
+                    state['mt'].translate('Hello.', preview=True)
                 if online is not None and online.configured():
                     ui.log('[mt] 百度在线翻译已启用（%s）' % online.plan)
                 else:
