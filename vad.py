@@ -32,6 +32,7 @@ class Segmenter(object):
         self._cur = []
         self._silence_run = 0
         self._in_speech = False
+        self._speech_frames = 0   # 真实语音帧数（不含预卷，也不含尾部静音）
         self._floor = 0.0025
 
     # ------------------------------------------------------------------
@@ -61,6 +62,7 @@ class Segmenter(object):
         self._cur = []
         self._silence_run = 0
         self._in_speech = False
+        self._speech_frames = 0
         self.preroll.clear()
 
     # ------------------------------------------------------------------
@@ -81,9 +83,12 @@ class Segmenter(object):
             if not self._in_speech:
                 self._in_speech = True
                 self._cur = list(self.preroll)
+                self._speech_frames = 0
             self._cur.append(frame)
+            self._speech_frames += 1
             self._silence_run = 0
         elif self._in_speech:
+            # 尾部静音帧也进 _cur（供归一化/保留 150ms 尾音），但不计入语音时长
             self._cur.append(frame)
             self._silence_run += 1
             if self._silence_run >= self.silence_frames:
@@ -98,16 +103,20 @@ class Segmenter(object):
     def _emit(self):
         frames = self._cur
         tail_sil = self._silence_run
+        speech_frames = self._speech_frames
         self._cur = []
         self._in_speech = False
         self._silence_run = 0
+        self._speech_frames = 0
         self.preroll.clear()
-        if len(frames) < self.min_speech_frames:
+        # 短句保护：按「真实语音时长」判定（不含 250ms 预卷），
+        # 避免把一阵短促杂音/半个词当成一句送出去。
+        if speech_frames < self.min_speech_frames:
             return None
         # 去掉尾部多余静音，只留 150ms
         keep_tail = int(150 / self.frame_ms)
         drop = max(0, tail_sil - keep_tail)
-        if drop and len(frames) - drop >= self.min_speech_frames:
+        if drop and speech_frames >= self.min_speech_frames:
             frames = frames[: len(frames) - drop]
         audio = np.concatenate(frames).astype(np.float32)
         if len(audio) < int(0.35 * self.sr):
