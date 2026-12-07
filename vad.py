@@ -3,10 +3,11 @@
 
 设计要点：
 - 保留 250ms 预卷，避免句首辅音被切掉
-- 静音超过 280ms 判定一句结束；连续说话超过 3.5 秒强制切分
+- 静音超过 400ms 判定一句结束；连续说话超过 6 秒强制切分
 - 噪声底噪自适应，安静房间和嘈杂环境都能用
 - 门控 1.9 倍底噪（参考手机端 1.6 倍思路），比旧的 2.6 倍更能抓 BGM 里的人声
 - 断句激进是为了压低字幕延迟：人一停嘴就尽快切句送识别，减少 2 秒等待
+  （静音阈值 400ms 是折中：比 520ms 更快出定稿，又不会像 280ms 那样切碎短句）
 """
 
 import collections
@@ -17,8 +18,8 @@ SR = 16000
 
 
 class Segmenter(object):
-    def __init__(self, sr=SR, frame_ms=30, preroll_ms=250, silence_ms=520,
-                 min_speech_ms=420, max_utt_s=6.0):
+    def __init__(self, sr=SR, frame_ms=30, preroll_ms=250, silence_ms=400,
+                 min_speech_ms=360, max_utt_s=6.0):
         self.sr = sr
         self.frame_len = int(sr * frame_ms / 1000)
         self.frame_ms = frame_ms

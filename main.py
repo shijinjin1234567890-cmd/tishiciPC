@@ -369,7 +369,7 @@ def main():
         if not state['ready']:
             return
         # 流式模式：音频直接喂给云端长连接。断句节奏靠本地 VAD 掌控：
-        # 检测到「明显停顿」（520ms 静音）就主动 cut，强制百度立即出这句结果。
+        # 检测到「明显停顿」（400ms 静音）就主动 cut，强制百度立即出这句结果。
         # 这样中文在停顿后立刻跟上，又不会把词间短暂停顿切成残句。
         if state['streaming']:
             st = state.get('stream')
@@ -379,7 +379,7 @@ def main():
                     st.feed((pcm16 * 32767.0).astype(np.int16).tobytes())
                 except Exception:  # noqa: BLE001
                     pass
-            # 本地 VAD 切出一句 = 检测到 520ms 静音停顿 → 主动断句
+            # 本地 VAD 切出一句 = 检测到 400ms 静音停顿 → 主动断句
             if segmenter.push(pcm):
                 try:
                     st.cut()
