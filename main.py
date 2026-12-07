@@ -15,6 +15,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -412,8 +413,11 @@ def main():
 
             def on_mid(text):
                 text = (text or '').strip()
-                if text:
-                    show_english(text, final=False)
+                if not text:
+                    return
+                # 每次 MID 结果直接增量翻译：中文跟着 MID 节奏（约 1.7s 一次）
+                # 实时刷新，这是低延迟的关键；定稿时精翻覆盖。
+                show_english(text, final=False)
 
             def on_final(text):
                 text = (text or '').strip()

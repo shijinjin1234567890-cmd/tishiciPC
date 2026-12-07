@@ -202,8 +202,8 @@ class StreamASR(object):
         self._ws_ready.set()
 
         def run():
-            # 按真实节奏持续发音频帧：每发 80ms 音频就等 80ms，
-            # 模拟麦克风实时采集，绝不能把缓冲的音频"抢跑"瞬间发完。
+            # 环回采集：音频本身按真实时间到达，无需再"模拟麦克风"等节奏。
+            # 有帧就立即发，没帧才短暂让出 CPU，把音频送达延迟压到最低。
             while not self._stop.is_set() and gen == self._generation:
                 with self._lock:
                     if len(self._buf) >= self.frame_bytes:
@@ -216,7 +216,9 @@ class StreamASR(object):
                         ws.send(chunk, websocket.ABNF.OPCODE_BINARY)
                     except Exception:  # noqa: BLE001
                         break
-                time.sleep(self.frame_ms / 1000.0)
+                    continue
+                # 无数据可发时短暂让出，避免空转占满 CPU
+                time.sleep(0.005)
 
         threading.Thread(target=run, name='stream-asr-send-%d' % gen, daemon=True).start()
 

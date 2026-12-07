@@ -16,8 +16,10 @@ import time
 import numpy as np
 
 TARGET_SR = 16000
-FRAME_MS = 100   # 采集块 100ms：降低 rec.record 调用频率，减少 WASAPI 缓冲溢出
-                 # 导致的 data discontinuity（丢帧）；100ms 对实时字幕延迟无感
+FRAME_MS = 40    # 采集块 40ms：让声音即到即送，压降实时字幕的送达延迟。
+                 # 原来 100ms 是为减少 rec.record 调用、防 WASAPI data discontinuity，
+                 # 但实测 100ms 本身就会引入固定 100ms 延迟；40ms 在稳定时钟源
+                 # （环回）下足够安全，discontinuity 主要是设备时钟漂移导致，与块大小关系不大。
 SILENCE_RMS = 0.004      # 低于 -48dBFS 视为没声音
 
 
