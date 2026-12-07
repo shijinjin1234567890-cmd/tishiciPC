@@ -24,3 +24,8 @@ crop.py
 # --- 系统垃圾 ---
 Thumbs.db
 .DS_Store
+
+# --- 内部交接/协作文档（不随公开仓库分发） ---
+HANDOFF.md
+CODEX_HANDOFF.md
+翻译延迟诊断.md
